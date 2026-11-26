@@ -1,0 +1,11 @@
+# experiment data and results (kept out of version control)
+/Data/
+/Experiments/*
+!/Experiments/templates/
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# editor settings
+.vscode/

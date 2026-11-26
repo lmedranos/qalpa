@@ -62,6 +62,13 @@ def add_arguments(parser):
         type=float,
         help="Lower bound for dataset_0's sampling share (taken from the newest dataset)",
     )
+    parser.add_argument(
+        "--max-draws-per-sample",
+        default=None,
+        type=float,
+        help="Cap on draws per molecule per epoch for every concatenated dataset; the share a "
+        "small dataset gives up goes to the others in proportion to their shares (default: no cap)",
+    )
     parser.add_argument("--use-adaptive-loader", default=True, action="store_true")
     parser.add_argument("--remove-hs", default=False, action="store_true")
     parser.add_argument("--select-train-subset", default=False, action="store_true")

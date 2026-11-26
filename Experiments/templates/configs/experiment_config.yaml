@@ -97,7 +97,10 @@ EQdiffParam:
   beta: 0.9                             # original dataset weight = beta * (weight of one middle dataset)
   samples_per_epoch: 1000               # draws per epoch once >1 dataset (iteration 0 always uses the full dataset_0); null = len(train)
   min_original_share: 0.1               # replay floor for dataset_0's share, taken from the newest dataset; 0 = off
+  max_draws_per_sample: 30              # cap on draws per molecule per epoch for every dataset (null = no cap)
   split_seed: 42                        # seed of the per-molecule train/val/test split
+  min_holdout: 4                        # val or test <= this many molecules -> train/val/test all use every molecule
+  min_new_molecules: 6                  # retrain only once >= this many new molecules are pending (else reuse the model)
 
 
 # ============================================================================
@@ -184,8 +187,8 @@ al:
   include_anchor: true                  # the current row itself is target 0
   anchor_n_candidates: 200              # candidate targets sampled inside the box
   anchor_n_targets: 2                   # additional targets selected (anchor row on top)
-  anchor_score: relative_pct            # kde | relative_pct (sum of rel. % errors + rel. % density error to the anchor)
-  anchor_min_datnum: 1                  # relative_pct: minimum |atNUM - anchor atNUM|
+  anchor_score: relative_pct            # kde | relative_pct (sum of rel. % errors + rel. % density error to the anchor) | random (baseline)
+  anchor_min_datnum: 1                  # relative_pct and random: minimum |atNUM - anchor atNUM|
   anchor_extra_fraction: 0.2            # e.g. 0.2 -> anchor gets num_samples, each additional target 0.2 x num_samples
   keep_off_target: true                 # only without prop_filter: false = drop misses at labelling time
   generation_budget_hours: 6

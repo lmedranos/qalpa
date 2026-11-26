@@ -17,6 +17,7 @@ from src.pipeline_blocks.propcalc_preprocess import preprocess_fhi
 from src.pipeline_blocks.to_hdf5 import run_to_hdf5
 from src.pipeline_blocks.score_screen import (REFERENCE_INITIAL, initial_reference, score_reference_mode,
                                               screen_query, trajectory_score_names)
+from src.utils.al_report import clear_stages, count_xyz, record_methods, update_stage, write_report
 from src.utils.al_config import al_paths, get_al_cfg, resolve_blocks, resolve_start, resolve_tolerances, validate_al_cfg
 
 # Allow experiment_config.yaml to derive values such as num_context_features from list lengths
@@ -26,6 +27,13 @@ OmegaConf.register_new_resolver("len", len, replace=True)
 # global_config.yaml work regardless of the current working directory.
 _REPO_ROOT = str(Path(__file__).resolve().parents[2])
 OmegaConf.register_new_resolver("repo_root", lambda: _REPO_ROOT, replace=True)
+
+def record_prop_filter(dm, n, report: dict) -> None:
+    """Bookkeeping of the property filter (valid QM results, hits) for the study report."""
+    update_stage(dm.current_data, n, "prop_filter", n_valid_qm=report["evaluated"] + report.get("no_target_kept", 0),
+                 n_hits=report["hits"], no_valid_qm=report.get("no_valid_qm"), hit_rate=report.get("hit_rate"),
+                 n_out=count_xyz(dm.query_data))
+
 
 @hydra_main(version_base=None, config_path="../../configs", config_name="experiment_config")
 def main(cfg: DictConfig):
@@ -66,6 +74,9 @@ def main(cfg: DictConfig):
          
     
     dm.create_iteration_directories(n)
+    # Per-iteration bookkeeping for the study report (results/al_report.md): forget the stages about to rerun
+    clear_stages(dm.current_data, active_blocks)
+    record_methods(dm.current_data, n, cfg, al)
 
     prop_calc_path = dm.current_data / "prop_calc"
     # With planned targets the trajectory may be shorter than the number of iterations
@@ -81,12 +92,17 @@ def main(cfg: DictConfig):
             reference = initial_reference(dm.input_hdf5)
             relax = cfg.query.get("score_relax")
             relax = OmegaConf.to_container(relax, resolve=True) if relax is not None else None
-            screen_query(dm.query_data, dm.current_data / "score_filtered", reference, relax=relax)
+            n_in = count_xyz(dm.query_data)
+            summary = screen_query(dm.query_data, dm.current_data / "score_filtered", reference, relax=relax)
+            c = (summary or {}).get("counts", {})
+            update_stage(dm.current_data, n, "score_filter", n_in=n_in, n_out=count_xyz(dm.query_data),
+                         qed_fail=c.get("qed_fail"), sa_fail=c.get("sa_fail"), unscored=c.get("unscored"))
         else:
             print("  score_filter skipped: 'score' is not in query.filter_scheme")
     elif 'score_filter' in active_blocks:
         if 'score' in filteration_scheme and my_trajectory.has_scores:
             print("  Running Filter molecules based on Score  ")
+            n_in = count_xyz(dm.query_data)
             score_filtered_path = dm.current_data / "score_filtered"
             for score_name in my_trajectory.score_names:
                 print(f"    Filtering based on {score_name}  ")
@@ -103,12 +119,14 @@ def main(cfg: DictConfig):
                 shutil.copytree(fscored_path, dm.query_data, dirs_exist_ok=True)
                 # clean temp score filtered files .xyz
                 dm.clean_dir(fscored_path, '.xyz')
+            update_stage(dm.current_data, n, "score_filter", n_in=n_in, n_out=count_xyz(dm.query_data))
   
 
     # Step 5: Relax molecules
     if 'relax_geo' in active_blocks:
         opt_calc = cfg.geometry.optimizer
         opt_calc_model = cfg.geometry.model if cfg.geometry.model is not None else ""
+        n_in = count_xyz(dm.query_data)
         if opt_calc in ["FHI-aims", "EquiDTB", "DFTB+"]:
             print("  Running Relax molecules  ")
             relaxed_data_path = dm.current_data  / "relaxed"
@@ -120,6 +138,10 @@ def main(cfg: DictConfig):
             dm.clean_dir(dm.query_data)
             # Copy all relaxed molecules to the query data path
             shutil.copytree(relaxed_data_path, dm.query_data, dirs_exist_ok=True, ignore=dm.ignore_dirs)
+            update_stage(dm.current_data, n, "relax_geo", ran=True, method=f"{opt_calc} {opt_calc_model}".strip(),
+                         n_in=n_in, n_out=count_xyz(dm.query_data), killed=len(kfiles or []))
+        else:
+            update_stage(dm.current_data, n, "relax_geo", ran=False, n_in=n_in, n_out=n_in)
             
 
     # Step 6: Calculate properties 
@@ -140,6 +162,10 @@ def main(cfg: DictConfig):
             dm.move_kfiles(kfiles, prop_calc_path)
             # Postprocess  to create json files
             [prop_postprocess(f, prop_calc_path, prop_calc) for f in dm.query_data.iterdir() if f.is_file() and f.name not in kfiles]
+            mols = [f.stem for f in dm.query_data.iterdir() if f.is_file() and f.suffix == ".xyz"]
+            update_stage(dm.current_data, n, "prop_calc", method=f"{prop_calc} {prop_calc_model}".strip(),
+                         n_in=len(mols), n_with_qm=sum((prop_calc_path / f"{m}.json").is_file() for m in mols),
+                         killed=len(kfiles or []))
         else:
             print(f"Property calculator is not supported. Skipping property calculation step.")   
             
@@ -151,31 +177,29 @@ def main(cfg: DictConfig):
             print("  Running Filter molecules based on properties (per planned target)  ")
             from src.pipeline_blocks.label_targets import filter_by_own_target
             filter_props = list(my_trajectory.plan_names)
-            filter_by_own_target(query_dir=dm.query_data, prop_dir=prop_calc_path, iter_dir=dm.current_data,
-                                 prop_names=filter_props, iteration=n,
-                                 tolerances=resolve_tolerances(al, filter_props, float(cfg.query.filter_threshold)))
+            report = filter_by_own_target(query_dir=dm.query_data, prop_dir=prop_calc_path, iter_dir=dm.current_data,
+                                          prop_names=filter_props, iteration=n,
+                                          tolerances=resolve_tolerances(al, filter_props, float(cfg.query.filter_threshold)))
+            record_prop_filter(dm, n, report)
         else:
             print("  prop_filter skipped: 'accuracy' is not in query.filter_scheme")
     elif 'prop_filter' in active_blocks and context_flag:
         if 'accuracy' in filteration_scheme and my_trajectory.has_properties:
-            print("  Running Filter molecules based on properties  ")
-            accuracy_filtered_path = dm.current_data / "accuracy_filtered"
-            for trajprop in my_trajectory.prop_names:
-                if trajprop.lower() == 'atnum':
-                    continue
-                print(f"    Filtering based on {trajprop}  ")
-                fprop_path = accuracy_filtered_path / trajprop
-                fprop_path.mkdir(parents=True, exist_ok=True)
-                # for f in dm.query_data.iterdir():
-                #             if f.is_file() and f.suffix == '.xyz':  
-                #                 molecular_filter.accuracy_calculation(f, accuracy_filtered_path, trajprop, prop_calc_path, n)           
-                molecular_filter.accuracy_filter(input_path=dm.query_data, output_path=fprop_path, prop=trajprop, pjsons=prop_calc_path, target_indx=n, threshold=cfg.query.filter_threshold)
-                # clean query directory 
-                dm.clean_dir(dm.query_data)
-                # copy filtered molecules to the query data path
-                shutil.copytree(fprop_path, dm.query_data, dirs_exist_ok=True)
-                # clean temp accuracy filtered files .xyz
-                # dm.clean_dir(fprop_path, '.xyz')
+            # without active learning: every molecule against the current trajectory row. Same rule as the
+            # per-target filter (each conditioning property within max(relative*|target|, absolute), relative
+            # defaulting to query.filter_threshold) and the same outputs (rejected/, accuracy_filtered/,
+            # prop_filter_properties.csv, prop_filter_report.json), so runs with and without AL are comparable.
+            print("  Running Filter molecules based on properties (current trajectory row)  ")
+            from src.pipeline_blocks.label_targets import filter_by_own_target
+            from src.pipeline_blocks.plan_targets import plan_trajectory
+            filter_props = list(my_trajectory.plan_names)
+            row_target = plan_trajectory(my_trajectory, n, int(cfg.EQdiffParam.num_samples))[0]
+            report = filter_by_own_target(query_dir=dm.query_data, prop_dir=prop_calc_path, iter_dir=dm.current_data,
+                                          prop_names=filter_props, iteration=n, default_target=row_target,
+                                          tolerances=resolve_tolerances(al, filter_props, float(cfg.query.filter_threshold)))
+            record_prop_filter(dm, n, report)
+        else:
+            print("  prop_filter skipped: 'accuracy' is not in query.filter_scheme")
 
         
     # Step 8: Create HDF5
@@ -203,6 +227,13 @@ def main(cfg: DictConfig):
             al_meta=al_meta,
             al_props=al_props,
         )
+        n_added = count_xyz(dm.query_data)
+        update_stage(dm.current_data, n, "hdf5", n_added=n_added)
+        min_new = int(cfg.EQdiffParam.get("min_new_molecules", 6))
+        if n_added < min_new:
+            print(f"WARNING: iteration {n} added only {n_added} molecules (< EQdiffParam.min_new_molecules = {min_new}); "
+                  f"unless earlier pending molecules bring the total to {min_new}, the next forward step skips split "
+                  f"and training and reuses model_iter_{n}.")
 
     # Step 9 (active learning): hit rate and corridor coverage
     if al_on and 'evaluate' in active_blocks:
@@ -214,7 +245,16 @@ def main(cfg: DictConfig):
     print(f"\n Completed iteration {n} \n")
     # increment cfg.loop.current_iter and save the updated configuration to the experiment_config.yaml file
     cfg.loop.current_iter += 1
-    OmegaConf.save(cfg, Path(cfg.exp_config_path))
+    # a restart point (start_at) applies to this iteration only; the next one starts with the first block
+    if cfg.pipeline.blocks and cfg.pipeline.start_at != cfg.pipeline.blocks[0]:
+        print(f"  pipeline.start_at reset from {cfg.pipeline.start_at} to {cfg.pipeline.blocks[0]} for iteration {n + 1}")
+        cfg.pipeline.start_at = cfg.pipeline.blocks[0]
+    # write back only these two settings (not the composed config, which would copy every framework default
+    # into experiment_config.yaml)
+    from src.utils.config_file import update_config_file
+    update_config_file(Path(cfg.exp_config_path), {"loop.current_iter": int(cfg.loop.current_iter),
+                                                   "pipeline.start_at": str(cfg.pipeline.start_at)})
+    write_report(cfg, al, dm.data_directory)
 
 
 if __name__ == "__main__":
