@@ -2,10 +2,13 @@
 /Data/
 /Experiments/*
 !/Experiments/templates/
+*.csv
+*.hdf5
 
 # Python bytecode
 __pycache__/
 *.py[cod]
 
-# editor settings
+# docs build, editor settings
+docs/_build/
 .vscode/
