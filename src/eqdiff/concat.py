@@ -54,6 +54,61 @@ def weights(
     return shares
 
 
+def cap_draws(
+    shares: Sequence[float],
+    sizes: Sequence[int],
+    num_samples: Optional[int],
+    max_draws: Optional[float],
+) -> List[float]:
+    """Limit every dataset to at most `max_draws` draws per molecule per epoch.
+
+    A dataset of n molecules may take at most max_draws * n / num_samples of the
+    draws. What a capped dataset gives up goes to the datasets below their cap,
+    in proportion to their shares, repeated until no dataset exceeds its cap
+    (water filling); the shares still sum to 1. Datasets large enough to stay
+    below the cap only gain share. If even all caps together cannot cover the
+    epoch (only tiny datasets), the shares become proportional to the caps.
+    max_draws None/<= 0 or num_samples None returns the shares unchanged.
+    """
+    shares = [float(s) for s in shares]
+    if not max_draws or max_draws <= 0 or not num_samples or len(shares) < 2:
+        return shares
+    caps = [float(max_draws) * int(n) / float(num_samples) for n in sizes]
+    if sum(caps) <= 1.0:
+        total = sum(caps)
+        return [c / total for c in caps] if total > 0 else shares
+    fixed = [False] * len(shares)
+    while True:
+        over = [i for i, s in enumerate(shares) if not fixed[i] and s > caps[i] + 1e-12]
+        if not over:
+            return shares
+        excess = sum(shares[i] - caps[i] for i in over)
+        for i in over:
+            shares[i], fixed[i] = caps[i], True
+        free = [i for i in range(len(shares)) if not fixed[i]]
+        base = sum(shares[i] for i in free)
+        for i in free:
+            # proportional to the current shares; equal split if all free shares are 0
+            shares[i] += excess * (shares[i] / base if base > 0 else 1.0 / len(free))
+
+
+def dataset_shares(
+    datasets: Sequence[Dataset],
+    alpha: float,
+    beta: float,
+    min_first: float = 0.0,
+    num_samples: Optional[int] = None,
+    max_draws: Optional[float] = None,
+) -> List[float]:
+    """Sampling share of each dataset: `weights`, then the per-molecule cap `cap_draws`."""
+    return cap_draws(
+        weights(datasets, alpha, beta, min_first),
+        [len(d) for d in datasets],
+        num_samples,
+        max_draws,
+    )
+
+
 class Concatenator:
     """Build concatenated datasets and weighted training samplers."""
 
@@ -167,17 +222,21 @@ class Concatenator:
         alpha: float,
         beta: float,
         min_first: float = 0.0,
+        num_samples: Optional[int] = None,
+        max_draws: Optional[float] = None,
     ) -> torch.DoubleTensor:
         if isinstance(dataset, Subset):
             base_weights = Concatenator.sample_weights(
-                dataset.dataset, alpha, beta, min_first
+                dataset.dataset, alpha, beta, min_first, num_samples, max_draws
             )
             return base_weights[torch.as_tensor(dataset.indices, dtype=torch.long)]
 
         if not isinstance(dataset, ConcatDataset):
             return torch.ones(len(dataset), dtype=torch.double)
 
-        dataset_weights = weights(dataset.datasets, alpha, beta, min_first)
+        dataset_weights = dataset_shares(
+            dataset.datasets, alpha, beta, min_first, num_samples, max_draws
+        )
         if any(len(child_dataset) == 0 for child_dataset in dataset.datasets):
             raise ValueError("Cannot sample from an empty dataset")
         sample_weights = [
@@ -197,15 +256,18 @@ class Concatenator:
         beta: float,
         num_samples: Optional[int] = None,
         min_first: float = 0.0,
+        max_draws: Optional[float] = None,
     ) -> WeightedRandomSampler:
         """Weighted sampler with replacement.
 
         `num_samples` is the number of draws per epoch (default: len(dataset)).
         Lower it to limit how often the small, high-weight newest dataset is
-        repeated per epoch.
+        repeated per epoch. `max_draws` caps the draws per molecule per epoch
+        (see cap_draws).
         """
+        num_samples = num_samples or len(dataset)
         return WeightedRandomSampler(
-            cls.sample_weights(dataset, alpha, beta, min_first),
-            num_samples=num_samples or len(dataset),
+            cls.sample_weights(dataset, alpha, beta, min_first, num_samples, max_draws),
+            num_samples=num_samples,
             replacement=True,
         )

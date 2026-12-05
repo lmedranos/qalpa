@@ -17,7 +17,7 @@ from torch.utils.data import Subset
 from torch_geometric.data import DataLoader, InMemoryDataset
 from tqdm import tqdm
 
-from src.eqdiff.concat import Concatenator, weights
+from src.eqdiff.concat import Concatenator, dataset_shares, weights
 
 full_atom_encoder = {
     "H": 0,
@@ -263,6 +263,12 @@ class AQMQM7XDataModule(AbstractDataModule):
         self.alpha = getattr(cfg, "alpha", 0.2)
         self.beta = getattr(cfg, "beta", 0.2)
         self.min_original_share = getattr(cfg, "min_original_share", 0.0) or 0.0
+        # at most this many draws per molecule per epoch (None = no cap); see concat.cap_draws
+        self.max_draws_per_sample = getattr(cfg, "max_draws_per_sample", None)
+        # draws per epoch of the weighted sampler (needed here for the capped shares)
+        self.samples_per_epoch = len(train_dataset)
+        if self.concatenator and len(self.dataset_names) > 1 and getattr(cfg, "samples_per_epoch", None):
+            self.samples_per_epoch = cfg.samples_per_epoch
         # With concatenation, merge the statistics of all dataset_<n> folders
         # instead of only using dataset_0. num_nodes histograms are summed, so
         # new/larger molecule sizes stay in the support. The train marginals
@@ -270,8 +276,9 @@ class AQMQM7XDataModule(AbstractDataModule):
         # weights as the sampler, so the prior matches what the model is
         # trained on; val/test are weighted by dataset size.
         if self.concatenator:
-            sampler_weights = weights(
-                train_dataset.datasets, self.alpha, self.beta, self.min_original_share
+            sampler_weights = dataset_shares(
+                train_dataset.datasets, self.alpha, self.beta, self.min_original_share,
+                self.samples_per_epoch, self.max_draws_per_sample,
             )
             self.statistics = {
                 "train": Concatenator.merge_statistics(
@@ -297,19 +304,19 @@ class AQMQM7XDataModule(AbstractDataModule):
             train_dataset = Subset(train_dataset, self.idx_train)
 
         self.train_sampler = None
-        self.samples_per_epoch = len(train_dataset)
-        if self.concatenator:
+        if not self.concatenator or len(self.dataset_names) <= 1 or not getattr(cfg, "samples_per_epoch", None):
             # samples_per_epoch only applies once there is more than one
             # dataset; the initial training (dataset_0 only) always covers the
-            # full train split every epoch.
-            if len(self.dataset_names) > 1 and getattr(cfg, "samples_per_epoch", None):
-                self.samples_per_epoch = cfg.samples_per_epoch
+            # full train split every epoch (train_dataset may now be a subset).
+            self.samples_per_epoch = len(train_dataset)
+        if self.concatenator:
             self.train_sampler = self.concatenator.sampler(
                 train_dataset,
                 alpha=self.alpha,
                 beta=self.beta,
                 num_samples=self.samples_per_epoch,
                 min_first=self.min_original_share,
+                max_draws=self.max_draws_per_sample,
             )
 
         super().__init__(cfg, train_dataset, val_dataset, test_dataset)
@@ -332,26 +339,31 @@ class AQMQM7XDataModule(AbstractDataModule):
             return {"concat_datasets": False, "samples_per_epoch": self.samples_per_epoch}
         train = self.train_dataset
         children = train.dataset.datasets if isinstance(train, Subset) else train.datasets
-        shares = weights(children, self.alpha, self.beta, self.min_original_share)
+        uncapped = weights(children, self.alpha, self.beta, self.min_original_share)
+        shares = dataset_shares(children, self.alpha, self.beta, self.min_original_share,
+                                self.samples_per_epoch, self.max_draws_per_sample)
         return {
             "concat_datasets": True,
             "alpha": self.alpha,
             "beta": self.beta,
             "min_original_share": self.min_original_share,
+            "max_draws_per_sample": self.max_draws_per_sample,
             "samples_per_epoch": self.samples_per_epoch,
             "datasets": [
                 {
                     "name": name,
                     "share": share,
+                    "uncapped_share": base,
                     "n_train": len(child),
                     "n_val": len(val),
                     "n_test": len(test),
                     "draws_per_epoch": share * self.samples_per_epoch,
                     "draws_per_sample_per_epoch": share * self.samples_per_epoch / len(child),
                 }
-                for name, share, child, val, test in zip(
+                for name, share, base, child, val, test in zip(
                     self.dataset_names,
                     shares,
+                    uncapped,
                     children,
                     self.val_dataset.datasets,
                     self.test_dataset.datasets,

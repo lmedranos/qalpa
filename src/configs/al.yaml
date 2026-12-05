@@ -14,8 +14,11 @@ anchor_score: kde                # anchor: kde = sparsity/error/exploration scor
                                  #   relative_pct = only candidates with |atNUM - anchor atNUM| >= anchor_min_datnum,
                                  #   score = sum over conditioning props of 100*|y-a|/|a| + 100*|p(y)-p(a)|/p(a), p = KDE
                                  #   of the initial dataset; best score first, then farthest-point selection in
-                                 #   relative-% space (scores of all candidates in <iter>/anchor_candidates.csv)
-anchor_min_datnum: 1             # relative_pct: minimum |atNUM difference| to the anchor
+                                 #   relative-% space (scores of all candidates in <iter>/anchor_candidates.csv);
+                                 #   random = baseline: additional targets drawn uniformly from the eligible candidates
+                                 #   (density band and anchor_min_datnum still applied, as for relative_pct; use
+                                 #   density_percentiles: null and anchor_min_datnum: 0 for a plain uniform draw)
+anchor_min_datnum: 1             # relative_pct and random: minimum |atNUM difference| to the anchor
 anchor_extra_fraction: null      # anchor: molecules per additional target = round(fraction * num_samples), on top
                                  #         of the anchor row's num_samples (total = num_samples * (1 + n * fraction)).
                                  #         null = num_samples split by score across the anchor and the additional targets
@@ -24,7 +27,8 @@ advance_hit_rate: 0.3            # frontier: hit rate needed to move to the next
 keep_off_target: true            # label and keep molecules that miss their target (false = drop them);
                                  # the prop_filter block, if listed, already drops the misses
 generation_budget_hours: 12      # stop generating further targets once this wall time is used
-dedup:                           # forward step, after generate: drop molecules with identical connectivity (query/ gets the survivors)
+dedup:                           # forward step, after generate: drop molecules with identical connectivity (query/ gets the survivors);
+                                 # also runs with enabled: false at the top level (no AL)
   enabled: false
   scope: all                     # all = one copy across the anchor and all additional targets (anchor wins);
                                  # target = one copy within each target

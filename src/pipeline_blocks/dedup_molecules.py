@@ -180,7 +180,10 @@ def collect_generated(query_dir, iter_dir, meta: dict, log=print) -> dict:
         files[name] = path
     if files:
         return files
-    log(f"  No complete generated/t<id>/ set listed in candidates_meta.json; using the molecules in {query_dir}")
+    if meta:
+        log(f"  No complete generated/t<id>/ set listed in candidates_meta.json; using the molecules in {query_dir}")
+    else:
+        log(f"  No planned targets (active learning off); deduplicating the molecules in {query_dir}")
     return {f.stem: f for f in Path(query_dir).iterdir() if f.is_file() and f.suffix == ".xyz"}
 
 
