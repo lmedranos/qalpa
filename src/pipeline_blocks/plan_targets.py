@@ -11,6 +11,9 @@ Strategies (experiment_config.yaml -> al.query_strategy):
                 target 0 (al.include_anchor). al.density.density_percentiles = [lo, hi] keeps only candidates
                 whose density under a fixed KDE of the initial dataset lies between those percentiles of the
                 initial dataset's own (leave-one-out) density; the band is computed once and cached.
+                al.anchor_score: random (baseline) picks the additional targets uniformly at random from the
+                eligible candidates (no ranking, no repulsion); the density band, if set, and the atom-count rule
+                anchor_min_datnum (if the trajectory has atNUM) still apply, as for relative_pct.
 
 The planning axes are the trajectory's conditioning properties plus atNUM if the trajectory has an
 atNUM column (Trajectory.plan_names).
@@ -231,8 +234,10 @@ def band_eligible(density: np.ndarray, band: tuple, excluded: np.ndarray, needed
         # top up with a pool of the candidates closest to the band in log density (the pool is larger than
         # the shortfall so the greedy repulsion can still spread the picks out)
         pool = max(10 * short, 50)
-        print(f"  Only {int(eligible.sum())} candidate targets lie in the density band [{lo:.3e}, {hi:.3e}]; "
-              f"choosing from the {pool} closest to it (widen anchor_box or the band, or raise n_candidates).")
+        print(f"  Only {int(eligible.sum())} candidate targets are eligible ({int(in_band.sum())} lie in the density "
+              f"band [{lo:.3e}, {hi:.3e}], {int(excluded.sum())} are excluded by other rules such as "
+              f"anchor_min_datnum); choosing from the {pool} closest to the band "
+              f"(widen anchor_box or the band, or raise n_candidates).")
         logd = np.log(density + 1e-300)
         dist = np.maximum(np.log(lo + 1e-300) - logd, 0.0) + np.maximum(logd - np.log(hi + 1e-300), 0.0)
         dist[eligible | excluded] = np.inf
@@ -378,8 +383,13 @@ def plan_kde_map(traj, state: ALState, al: dict, iteration: int, total: int, rng
     k = n_extra + int(include_anchor)
 
     relative = anchored and al.get("anchor_score", "kde") == "relative_pct"
-    if relative:
-        # only candidates whose atom count differs from the anchor's by at least anchor_min_datnum
+    randomized = anchored and al.get("anchor_score", "kde") == "random"
+    if randomized:
+        # baseline: the kde reachability cut (min_reach) is part of the kde score, so it is not applied
+        excluded = np.zeros(len(cand), dtype=bool)
+    if (relative or randomized) and NUM_ATOMS_PROP in region.prop_names:
+        # only candidates whose atom count differs from the anchor's by at least anchor_min_datnum (also for the
+        # random baseline, so it draws from the same candidates as relative_pct)
         j_at = region.prop_names.index(NUM_ATOMS_PROP)
         d_at = np.abs(cand[:, j_at] - region.anchor[j_at])
         min_d = float(al.get("anchor_min_datnum", 1))
@@ -417,12 +427,21 @@ def plan_kde_map(traj, state: ALState, al: dict, iteration: int, total: int, rng
         if report_dir is not None:
             write_candidate_report(Path(report_dir) / "anchor_candidates.csv", region, cand, rs, density,
                                    in_band, eligible, picked)
+    elif randomized:
+        # baseline: additional targets drawn uniformly at random from the eligible candidates (the anchor excluded)
+        pool = np.flatnonzero(eligible)
+        pool = pool[~np.isin(pool, chosen)]
+        n_pick = min(n_extra, len(pool))
+        if n_pick < n_extra:
+            print(f"  Only {len(pool)} eligible candidate targets; planning {n_pick} instead of {n_extra}.")
+        chosen += [int(i) for i in rng.choice(pool, size=n_pick, replace=False)] if n_pick else []
 
     # greedy picks; each pick suppresses nearby candidates so the targets spread out
     mask = np.ones(len(cand))
-    if include_anchor and not relative:
+    greedy = not (relative or randomized)
+    if include_anchor and greedy:
         mask *= repulsion(cand[0], cand, scale)
-    while not relative and len(chosen) < k:
+    while greedy and len(chosen) < k:
         adj = np.where(eligible, score * mask, -np.inf)
         adj[chosen] = -np.inf
         if not np.isfinite(adj).any():
@@ -437,7 +456,7 @@ def plan_kde_map(traj, state: ALState, al: dict, iteration: int, total: int, rng
     print(f"  Candidates: {n_cand} sampled in the {'anchor box' if anchored else 'corridor'}, {n_band} in the density "
           f"band, {int(eligible[off:].sum())} eligible; selected {len(chosen) - off} additional targets"
           f"{' + the anchor row' if include_anchor else ''}.")
-    weights = np.ones(len(chosen)) if relative else np.exp(score[chosen] - score[chosen].max())
+    weights = np.ones(len(chosen)) if (relative or randomized) else np.exp(score[chosen] - score[chosen].max())
     if fixed:
         # the anchor keeps num_samples; each additional target gets anchor_extra_fraction * num_samples on top
         per = samples_per_extra(total, al["anchor_extra_fraction"])
@@ -453,6 +472,10 @@ def plan_kde_map(traj, state: ALState, al: dict, iteration: int, total: int, rng
             print(f"    {r + 1}: {dict(zip(region.prop_names, np.round(cand[i], 4).tolist()))}  dAtNUM={rs['d_atnum'][i]:+g}  "
                   f"err%={rs['err_sum'][i]:.2f}  dens_err%={rs['dens_pct'][i]:.2f}  score={rs['score'][i]:.2f}  "
                   f"min dist%={dist_at.get(i, float('nan')):.2f}")
+    if randomized:
+        print("  Additional targets (anchor_score = random, uniform over the eligible candidates):")
+        for r, i in enumerate(chosen[int(include_anchor):]):
+            print(f"    {r + 1}: {dict(zip(region.prop_names, np.round(cand[i], 4).tolist()))}")
     targets = []
     for tid, (i, n) in enumerate(zip(chosen, shares)):
         meta = {"strategy": "kde_map", "region": "anchor" if anchored else "corridor",
@@ -462,6 +485,8 @@ def plan_kde_map(traj, state: ALState, al: dict, iteration: int, total: int, rng
             meta.update(anchor_row=region.row, is_anchor=bool(include_anchor and i == 0))
         if band is not None:
             meta.update(in_band=bool(in_band[i]), band=[band[0], band[1]])
+        if randomized:
+            meta.update(score_mode="random")
         if rs is not None:
             meta.update(score_mode="relative_pct", rel_err_pct_sum=float(rs["err_sum"][i]),
                         density_rel_err_pct=float(rs["dens_pct"][i]), d_atnum=float(rs["d_atnum"][i]),

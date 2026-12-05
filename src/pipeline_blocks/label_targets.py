@@ -113,14 +113,15 @@ def _fmt(value) -> str:
 
 
 def filter_by_own_target(*, query_dir, prop_dir, iter_dir, prop_names: list, tolerances: dict, iteration: int,
-                         log=print) -> dict:
+                         default_target=None, log=print) -> dict:
     """prop_filter for active learning: keep only molecules that hit the target they were generated for.
 
     Same rule as the hit/miss label (is_hit): every conditioning property within
     max(relative * |target|, absolute) of that molecule's own target (atNUM excluded); with the default
     tolerances this is the original prop_filter rule (query.filter_threshold * |target|), applied per target
     instead of against the anchor row. Misses and molecules without a valid QM result are moved to
-    <iter_dir>/rejected. Molecules without a planned target are kept (nothing to compare with).
+    <iter_dir>/rejected. Molecules without a planned target are compared with `default_target` if given
+    (without active learning: the current trajectory row for every molecule), otherwise kept (nothing to compare with).
 
     Outputs:
       <iter_dir>/accuracy_filtered/: a copy of the kept molecules (they also stay in query/);
@@ -143,7 +144,7 @@ def filter_by_own_target(*, query_dir, prop_dir, iter_dir, prop_names: list, tol
             continue
         json_path = prop_dir / f"{xyz.stem}.json"
         values = _all_props(json_path)
-        target = by_id.get(cand_meta.get(canonical_id(xyz.name), {}).get("target_id", -1))
+        target = by_id.get(cand_meta.get(canonical_id(xyz.name), {}).get("target_id", -1), default_target)
         row = {"molecule": xyz.stem, "target_id": int(target.id) if target is not None else -1}
         if has_atnum:
             try:

@@ -272,6 +272,9 @@ class DistributionProperty:
             return n[torch.as_tensor(dataset.indices, dtype=torch.long)]
         if isinstance(dataset, ConcatDataset):
             return torch.cat([self.calculate_n_nodes(d) for d in dataset.datasets])
+        if dataset.slices is None:
+            # torch_geometric stores a one-graph InMemoryDataset without slices
+            return torch.tensor([int(dataset._data.x.size(0))]).long()
         n_nodes = torch.tensor(
             [
                 int(j - i)

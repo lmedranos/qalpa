@@ -65,6 +65,9 @@ def get_args():
     parser.add_argument('--seed', default=42, type=int, help='Seed for the train/val/test split')
     parser.add_argument('--train-frac', default=0.8, type=float)
     parser.add_argument('--val-frac', default=0.1, type=float)
+    parser.add_argument('--min-holdout', default=4, type=int,
+                        help='If the val or test split would hold <= this many molecules, '
+                             'train/val/test all use every molecule')
     args = parser.parse_args()
     return args
 
@@ -113,7 +116,7 @@ def molecule_key(top_name, group_name):
     return top_name
 
 
-def split_data(file_path, out_path, seed=42, train_frac=0.8, val_frac=0.1):
+def split_data(file_path, out_path, seed=42, train_frac=0.8, val_frac=0.1, min_holdout=4):
     # Group conformers by molecule so that all conformers of one molecule end up
     # in the same split (no train/val/test leakage); see molecule_key.
     molecules = {}
@@ -157,17 +160,20 @@ def split_data(file_path, out_path, seed=42, train_frac=0.8, val_frac=0.1):
     random.Random(seed).shuffle(names)
 
     n_train, n_val, n_test = split_sizes(len(names), train_frac, val_frac)
-    train_names = names[:n_train]
-    val_names = names[n_train : n_train + n_val]
-    test_names = names[n_train + n_val :]
-    if not val_names:
-        # Too few molecules for a real split: reuse train for val/test so the
-        # datasets are not empty (their val/test scores are then not held-out).
+    if min(n_val, n_test) <= min_holdout:
+        # Too few molecules (e.g. few screened molecules survived the property
+        # accuracy filter) for a robust held-out val/test: use all molecules
+        # for train, val and test (val/test scores are then not held-out).
         print(
-            f"WARNING: only {len(names)} molecule(s) in {file_path}; "
-            "val/test are copies of train."
+            f"WARNING: only {len(names)} molecule(s) in {file_path} "
+            f"(val/test would get {n_val}/{n_test} <= {min_holdout}); "
+            "train, val and test all use every molecule."
         )
-        val_names = test_names = train_names
+        train_names = val_names = test_names = names
+    else:
+        train_names = names[:n_train]
+        val_names = names[n_train : n_train + n_val]
+        test_names = names[n_train + n_val :]
 
     def collect(selected):
         return [data for name in selected for data in molecules[name]]
@@ -193,4 +199,4 @@ def split_data(file_path, out_path, seed=42, train_frac=0.8, val_frac=0.1):
 
 if __name__ == "__main__":
     args = get_args()
-    split_data(args.file_path, args.out_path, args.seed, args.train_frac, args.val_frac)
+    split_data(args.file_path, args.out_path, args.seed, args.train_frac, args.val_frac, args.min_holdout)

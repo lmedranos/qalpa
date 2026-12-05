@@ -1,8 +1,14 @@
-Data/*
-Experiments/*
+# experiment data and results (kept out of version control)
+/Data/
+/Experiments/*
+!/Experiments/templates/
 *.csv
 *.hdf5
-*.pyc
-*.cpython-310.pyc
-*/__pycache__/*
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# docs build, editor settings
 docs/_build/
+.vscode/

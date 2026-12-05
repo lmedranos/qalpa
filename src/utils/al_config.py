@@ -36,7 +36,7 @@ REQUIRED_JSON_KEYS = (
 )
 
 STRATEGIES = ("trajectory", "kde_map", "frontier")
-AL_ONLY_BLOCKS = ("plan", "dedup", "evaluate")
+AL_ONLY_BLOCKS = ("plan", "evaluate")   # dedup follows al.dedup.enabled, with or without AL
 
 _DEFAULTS_FILE = Path(__file__).resolve().parents[1] / "configs" / "al.yaml"
 DEFAULTS: dict[str, Any] = yaml.safe_load(_DEFAULTS_FILE.read_text())
@@ -102,6 +102,9 @@ def tolerance_delta(target, prop_names: list, tolerances: dict) -> np.ndarray:
 
 def validate_al_cfg(cfg, al: dict, traj) -> None:
     """Fail early on settings the planner cannot run with."""
+    dedup = al.get("dedup", {}) or {}
+    if dedup.get("enabled") and dedup.get("scope", "all") not in ("all", "target"):
+        raise ValueError(f"al.dedup.scope must be 'all' or 'target', got {dedup.get('scope')!r}")
     if not al["enabled"]:
         return
     if al["query_strategy"] not in STRATEGIES:
@@ -136,16 +139,13 @@ def validate_al_cfg(cfg, al: dict, traj) -> None:
         if round(float(fraction) * total) < 1:
             raise ValueError(f"al.anchor_extra_fraction={fraction} x num_samples={total} rounds to 0 molecules per "
                              f"additional target; raise the fraction or num_samples")
-    if al.get("anchor_score", "kde") not in ("kde", "relative_pct"):
-        raise ValueError(f"al.anchor_score must be 'kde' or 'relative_pct', got {al.get('anchor_score')!r}")
+    if al.get("anchor_score", "kde") not in ("kde", "relative_pct", "random"):
+        raise ValueError(f"al.anchor_score must be 'kde', 'relative_pct' or 'random', got {al.get('anchor_score')!r}")
     if region == "anchor" and al.get("anchor_score") == "relative_pct":
         if NUM_ATOMS_PROP not in traj.plan_names:
             raise ValueError("al.anchor_score=relative_pct needs an atNUM column in the trajectory (and query.fix_num_nodes)")
         if float(al.get("anchor_min_datnum", 1)) < 0:
             raise ValueError("al.anchor_min_datnum must be >= 0")
-    dedup = al.get("dedup", {}) or {}
-    if dedup.get("enabled") and dedup.get("scope", "all") not in ("all", "target"):
-        raise ValueError(f"al.dedup.scope must be 'all' or 'target', got {dedup.get('scope')!r}")
     if n_cand < n_sel:
         raise ValueError(f"The number of candidates ({n_cand}) must be >= al.{sel_key} ({n_sel})")
     unsupported = sorted(p for p in traj.prop_names if p not in PROPERTY_JSON_KEYS)
@@ -158,23 +158,25 @@ def validate_al_cfg(cfg, al: dict, traj) -> None:
 def resolve_blocks(cfg, al: dict) -> list:
     """Pipeline blocks for the current mode.
 
-    With al.enabled, `plan` is placed right before `generate` (after `train`) and `dedup` after `generate` (if
-    al.dedup.enabled). Without it, the AL blocks are dropped. forward.py runs `plan` at that position, so an
+    With al.enabled, `plan` is placed right before `generate` (after `train`). `dedup` is placed after `generate`
+    if al.dedup.enabled, with or without al.enabled (and dropped otherwise). Without al.enabled, `plan` and
+    `evaluate` are dropped. forward.py runs `plan` at that position, so an
     explicit `plan` elsewhere in pipeline.blocks is moved there too. `evaluate` is optional: it runs (after
     `hdf5`) only if it is listed in pipeline.blocks. `prop_filter` also runs only if listed; with al.enabled it
     compares each molecule with the target it was generated for (not the anchor row) and drops the misses.
     """
     blocks = list(cfg.pipeline.blocks)
     if not al["enabled"]:
-        return [b for b in blocks if b not in AL_ONLY_BLOCKS]
-    blocks = [b for b in blocks if b != "plan"]
-    if "generate" in blocks:
-        at = blocks.index("generate")
-    elif "train" in blocks:
-        at = blocks.index("train") + 1
+        blocks = [b for b in blocks if b not in AL_ONLY_BLOCKS]
     else:
-        at = 0
-    blocks.insert(at, "plan")
+        blocks = [b for b in blocks if b != "plan"]
+        if "generate" in blocks:
+            at = blocks.index("generate")
+        elif "train" in blocks:
+            at = blocks.index("train") + 1
+        else:
+            at = 0
+        blocks.insert(at, "plan")
     if al.get("dedup", {}).get("enabled") and "dedup" not in blocks:
         after = next((blocks.index(b) + 1 for b in ("generate",) if b in blocks), None)
         before = next((blocks.index(b) for b in ("score_filter", "relax_geo", "prop_calc") if b in blocks), None)
@@ -188,7 +190,8 @@ def resolve_start(cfg, al: dict, blocks: list) -> str:
     """pipeline.start_at as given: `plan` sits after `train`, so any earlier start already includes it.
 
     start_at: plan re-plans (if targets.json was deleted; otherwise it is reused) without retraining;
-    start_at: generate reuses the existing targets.json.
+    start_at: generate reuses the existing targets.json. Without active learning there is no plan block, so
+    start_at: plan means the block after it (generate) instead of falling back to the whole pipeline.
 
     The environment variable QALPA_START_AT, if set, overrides pipeline.start_at for this job only. The config
     file is not changed, so the jobs after it (e.g. the rest of a chain) start at pipeline.start_at again.
@@ -200,7 +203,10 @@ def resolve_start(cfg, al: dict, blocks: list) -> str:
         print(f"  Starting this job at '{once}' ({START_ONCE_ENV}, this job only); "
               f"pipeline.start_at in the config stays '{cfg.pipeline.start_at}'")
         return once
-    return cfg.pipeline.start_at
+    start = cfg.pipeline.start_at
+    if start == "plan" and start not in blocks and "generate" in blocks:
+        return "generate"
+    return start
 
 
 def al_paths(cfg) -> dict:

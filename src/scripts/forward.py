@@ -10,6 +10,8 @@ from src.utils.data_manage import DataManager
 from src.utils.trajectory import Trajectory, read_targets
 from src.utils.al_config import al_paths, get_al_cfg, resolve_blocks, resolve_start, validate_al_cfg
 from src.utils.candidates import candidate_name, write_candidates_meta
+from src.utils.al_report import (REUSED_MARKER, clear_stages, count_xyz, molecules_added, pending_iterations,
+                                 record_methods, update_stage, write_report)
 
 
 # Allow experiment_config.yaml to derive values such as num_context_features from list lengths
@@ -34,6 +36,20 @@ def n_nodes_fallback(cfg: DictConfig, n: int, target: list) -> list:
     if n_nodes_cfg is not None:
         return ["--num-nodes", str(int(n_nodes_cfg)), *target]
     return target
+
+
+def merge_iteration_hdf5(sources: list, out_path: Path) -> Path:
+    """Copy the G-active-loop-<k> groups of several per-iteration HDF5 files into one file (input of the split)."""
+    import h5py
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with h5py.File(out_path, "w") as out:
+        for src in sources:
+            with h5py.File(src, "r") as h5:
+                for name in h5:
+                    if name in out:
+                        raise ValueError(f"Group {name} occurs in more than one of {sources}")
+                    h5.copy(h5[name], out, name=name)
+    return out_path
 
 
 def sync_mlflow(cfg: DictConfig) -> None:
@@ -124,18 +140,54 @@ def main(cfg: DictConfig):
     iter_last_ckpt = itr_model_path / "run0" / "last.ckpt"
     save_ckpt = iter_best_ckpt if iter_best_ckpt.exists() else iter_last_ckpt  
 
+    # Per-iteration bookkeeping for the study report (results/al_report.md): forget the stages about to rerun
+    clear_stages(dm.current_data, active_blocks)
+    record_methods(dm.current_data, n, cfg, al)
+
+    # Too few new molecules for a meaningful retraining (EQdiffParam.min_new_molecules, default 6): skip split and
+    # train and reuse the model of iteration n-1. The molecules are not lost: they stay pending, and the next
+    # training builds its dataset from every iteration since the last real training.
+    min_new = int(cfg.EQdiffParam.get("min_new_molecules", 6))
+    pending = pending_iterations(cfg.EQdiffParam.model_root, n) if n > 0 else []
+    added = [molecules_added(dm.data_directory, k, dm.output_hdf5) for k in pending]
+    n_new = sum(a for a in added if a is not None)
+    # unknown counts (backward step not recorded) never trigger a skip
+    reuse_model = bool(pending) and None not in added and n_new < min_new
+    if reuse_model:
+        print(f"  Only {n_new} new molecules from iterations {pending} (< min_new_molecules = {min_new}): skipping "
+              f"split and training, reusing model_iter_{n - 1}; they are kept for the next training.")
+        stale = Path(cfg.EQdiffParam.dataset_root) / f"dataset_{n}"
+        if cfg.EQdiffParam.concat_datasets and stale.exists():
+            # a dataset_n from an earlier attempt would otherwise be trained on later (and duplicate its molecules)
+            moved = stale.with_name(f"dataset_{n}.skipped")
+            if moved.exists():
+                shutil.rmtree(moved)
+            stale.rename(moved)
+            print(f"  Moved the existing {stale.name} aside to {moved.name}")
+
     # Step 1: Run data split
-    if 'split' in active_blocks:
+    if 'split' in active_blocks and reuse_model:
+        print(f"  Data split skipped (dataset_{n} is not created)")
+    elif 'split' in active_blocks:
         print(f" Running Data split, concatenation is: {cfg.EQdiffParam.concat_datasets} ")
         if cfg.EQdiffParam.concat_datasets:
             # dataset_0 <- base HDF5, dataset_n <- molecules labelled in iteration n-1
             # (per-iteration HDF5, written only when hdf5.hdf5_iter_flag is True)
             if n > 0 and not cfg.hdf5.hdf5_iter_flag:
                 raise ValueError("EQdiffParam.concat_datasets requires hdf5.hdf5_iter_flag: True")
-            source = dm.input_hdf5 if n == 0 else dm.data_directory  / f"iter_{n - 1}" / "hdf5" / "output.hdf5"
             source_root = (Path(cfg.EQdiffParam.dataset_root) / f"dataset_{n}")
-            if not Path(source).is_file():
-                raise FileNotFoundError(f"Source HDF5 for dataset_{n} not found: {source}. Did the backward step of iteration {n - 1} finish?")
+            if n == 0:
+                source = dm.input_hdf5
+            else:
+                # molecules of iteration n-1, plus those of earlier iterations whose training was skipped
+                sources = [dm.data_directory / f"iter_{k}" / "hdf5" / "output.hdf5" for k in pending]
+                for src in sources:
+                    if not src.is_file():
+                        raise FileNotFoundError(f"Source HDF5 for dataset_{n} not found: {src}. Did that backward step finish?")
+                source = sources[0] if len(sources) == 1 else dm.current_data / "hdf5" / "training_input.hdf5"
+                if len(sources) > 1 and not (source_root / "raw" / "train_data.pickle").is_file():
+                    merge_iteration_hdf5(sources, source)
+                    print(f"  dataset_{n} combines the molecules of iterations {pending} ({n_new} molecules)")
         else:
             source = dm.output_hdf5 if cfg.hdf5.appending_flag else dm.input_hdf5
             source_root = Path(cfg.EQdiffParam.dataset_root)
@@ -157,13 +209,30 @@ def main(cfg: DictConfig):
                 str(source_root),
                 "--seed",
                 str(cfg.EQdiffParam.get("split_seed", 42)),
+                "--min-holdout",
+                str(cfg.EQdiffParam.get("min_holdout", 4)),
             ]
             subprocess.run(
                 cmd, check=True, cwd=_ORIGINAL_CWD, env=os.environ.copy()
             )
 
     # step 2: Diffusion model training
-    if 'train' in active_blocks:
+    if reuse_model and ('train' in active_blocks or not save_ckpt.exists()):
+        if load_ckpt is None or not Path(load_ckpt).is_file():
+            raise FileNotFoundError(f"Cannot reuse the model of iteration {n - 1}: no checkpoint at {load_ckpt}")
+        # keep the file layout (best_mol_stab.ckpt or run0/last.ckpt) so the next iteration finds it the same way
+        dst = iter_best_ckpt if Path(load_ckpt).name == iter_best_ckpt.name else iter_last_ckpt
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(load_ckpt, dst)
+        reason = (f"only {n_new} new molecules from iterations {pending} (< min_new_molecules = {min_new}); "
+                  f"copied {load_ckpt}")
+        (itr_model_path / REUSED_MARKER).write_text(reason + "\n")
+        print(f"  Training skipped: {reason} -> {dst}")
+        update_stage(dm.current_data, n, "train", status="reused", source=str(load_ckpt),
+                     reason=f"only {n_new} new molecules from iterations {pending} (< {min_new}); "
+                            f"copy of {Path(load_ckpt).parent.name}")
+    elif 'train' in active_blocks:
+        (itr_model_path / REUSED_MARKER).unlink(missing_ok=True)   # trained now, whatever an earlier attempt did
         print("  Running Diffusion model training ")
         if cfg.EQdiffParam.concat_datasets:
             # Training on datasets 0..n requires dataset_n (from the split block)
@@ -204,8 +273,16 @@ def main(cfg: DictConfig):
                 cmd += ["--samples-per-epoch", str(cfg.EQdiffParam.samples_per_epoch)]
             if cfg.EQdiffParam.get("min_original_share") is not None:
                 cmd += ["--min-original-share", str(cfg.EQdiffParam.min_original_share)]
+            if cfg.EQdiffParam.get("max_draws_per_sample") is not None:
+                cmd += ["--max-draws-per-sample", str(cfg.EQdiffParam.max_draws_per_sample)]
         result = subprocess.run(cmd, check=True, cwd=_ORIGINAL_CWD, env=os.environ.copy())
         sync_mlflow(cfg)
+        root = Path(cfg.EQdiffParam.dataset_root)
+        datasets = (sorted((p.name for p in root.glob("dataset_*") if (p / "raw" / "train_data.pickle").is_file()),
+                           key=lambda s: int(s.split("_")[1]) if s.split("_")[1].isdigit() else 0)
+                    if cfg.EQdiffParam.concat_datasets else [root.name])
+        update_stage(dm.current_data, n, "train", status="trained", datasets=datasets, new_from_iterations=pending,
+                     fine_tuned_from=(Path(load_ckpt).parent.name if n > 0 else str(load_ckpt)) if load_ckpt else None)
     # Re-check after training: best_mol_stab.ckpt may only exist now
     save_ckpt = iter_best_ckpt if iter_best_ckpt.exists() else iter_last_ckpt
     if not save_ckpt.exists():
@@ -233,10 +310,12 @@ def main(cfg: DictConfig):
         fill_query = 'dedup' not in active_blocks
         cand_meta = {}
         started = time.time()
+        done, per_target = [], {}
         for t in plan[1]:
             if cand_meta and (time.time() - started) > float(al["generation_budget_hours"]) * 3600:
                 print(f"  Generation budget reached; skipping targets from {t.id} on.")
                 break
+            done.append(t)
             target_dir = generated_data_path / f"t{t.id}"
             # a rerun overwrites mol_<k>.xyz by index; clear the folder so no files from an earlier run remain
             if target_dir.exists():
@@ -261,7 +340,12 @@ def main(cfg: DictConfig):
                 if fill_query:
                     shutil.copy(xyz, dm.query_data / f"{name}.xyz")
                 cand_meta[name] = {"target_id": t.id}
+            per_target[str(t.id)] = {"requested": int(t.n_samples),
+                                     "generated": len(list(target_dir.glob("mol_*.xyz")))}
         write_candidates_meta(dm.current_data, cand_meta)
+        update_stage(dm.current_data, n, "generate", checkpoint=str(save_ckpt), n_targets=len(done),
+                     n_requested=sum(int(t.n_samples) for t in done), n_generated=len(cand_meta),
+                     per_target=per_target, skipped_targets=[t.id for t in plan[1][len(done):]])
         if not cfg.EQdiffParam.concat_datasets:
             dm.clean_dir(dm.diffusion_data_dir / 'raw')
             dm.clean_dir(dm.diffusion_data_dir / 'processed')
@@ -287,6 +371,9 @@ def main(cfg: DictConfig):
                 *target,
                 ]
         result = subprocess.run(cmd, check=True, cwd=_ORIGINAL_CWD, env=os.environ.copy())
+        update_stage(dm.current_data, n, "generate", checkpoint=str(save_ckpt), n_targets=1,
+                     n_requested=int(cfg.EQdiffParam.num_samples),
+                     n_generated=len(list(generated_data_path.glob("mol_*.xyz"))))
         # clean temp .ckpt files
         # dm.clean_dir(itr_model_path / "run0", ".ckpt")
         if not cfg.EQdiffParam.concat_datasets:
@@ -297,16 +384,21 @@ def main(cfg: DictConfig):
         # delete all files except .xyz
         dm.clean_dir(dm.query_data, exclude_suffix='.xyz')
 
-    # Step 3b (active learning): remove molecules with duplicate connectivity, and those in the initial dataset.
-    # Reads every molecule from generated/t<id>/ (via candidates_meta.json) and writes only the survivors to
-    # query/, which the backward step then works on.
-    if al_on and 'dedup' in active_blocks:
+    # Step 3b: remove molecules with duplicate connectivity, and those in the initial dataset (al.dedup.enabled,
+    # with or without active learning). With AL it reads every molecule from generated/t<id>/ (via
+    # candidates_meta.json); without AL, the molecules in query/. Only the survivors are written to query/,
+    # which the backward step then works on.
+    if 'dedup' in active_blocks:
         print("  Running Dedup (connectivity)  ")
         from src.pipeline_blocks.dedup_molecules import run_dedup
         d = al["dedup"]
-        run_dedup(query_dir=dm.query_data, iter_dir=dm.current_data, reference_hdf5=dm.input_hdf5,
-                  scope=d.get("scope", "all"), against_initial=bool(d.get("against_initial", True)),
-                  cov_factor=float(d.get("cov_factor", 1.3)))
+        counts = run_dedup(query_dir=dm.query_data, iter_dir=dm.current_data, reference_hdf5=dm.input_hdf5,
+                           scope=d.get("scope", "all"), against_initial=bool(d.get("against_initial", True)),
+                           cov_factor=float(d.get("cov_factor", 1.3)))
+        update_stage(dm.current_data, n, "dedup", n_in=sum(counts.values()), n_out=count_xyz(dm.query_data),
+                     duplicate=counts.get("duplicate", 0), in_initial=counts.get("in_initial", 0))
+
+    write_report(cfg, al, dm.data_directory)
 
 
 if __name__ == "__main__":
