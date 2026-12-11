@@ -1,4 +1,6 @@
-<h1 align="center">QALPA</h1>
+<p align="center">
+  <img width="600" alt="QALPA" src="img/qalpa-logo.png">
+</p>
 
 <p align="center">
   <b>Quantum-Aware Learning for Property-Space Augmentation</b>
@@ -101,6 +103,18 @@ Open the link it prints. VS Code forwards the port for you; otherwise run `ssh -
 5. **Inspect the results** in `Data/my_exp_0/iter_<n>/`, starting with `targets.json` (what was requested) and `prop_filter_report.json` (what was hit).
 
 The [Quick start guide](https://qalpa.readthedocs.io/en/latest/getting-started/quickstart.html) explains each step, including running the two jobs on different clusters.
+
+## Quantum-mechanical datasets
+
+The structural and property data for small and large drug-like molecules from the QM7-X, Aquamarine, and alloQM datasets are available for download from the [Zenodo repository](https://zenodo.org/records/24957468).
+
+## Developed QALPA models
+
+The molecules generated at different stages of the active learning loop, together with the final diffusion models obtained from all experiments, are also available in the Zenodo repository.
+
+## EquiDTB26 model
+
+Further information on using the EquiDTB framework is available in the [EquiDTB GitHub repository](https://github.com/lmedranos/EquiDTB), which also provides access to the EquiDTB25/26 models.
 
 ## Documentation
 
