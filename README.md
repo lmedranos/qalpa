@@ -104,6 +104,18 @@ Open the link it prints. VS Code forwards the port for you; otherwise run `ssh -
 
 The [Quick start guide](https://qalpa.readthedocs.io/en/latest/getting-started/quickstart.html) explains each step, including running the two jobs on different clusters.
 
+## Quantum-mechanical datasets
+
+The structural and property data for small and large drug-like molecules from the QM7-X, Aquamarine, and alloQM datasets are available for download from the [Zenodo repository](https://zenodo.org/records/24957468).
+
+## Developed QALPA models
+
+The molecules generated at different stages of the active learning loop, together with the final diffusion models obtained from all experiments, are also available in the Zenodo repository.
+
+## EquiDTB26 model
+
+Further information on using the EquiDTB framework is available in the [EquiDTB GitHub repository](https://github.com/lmedranos/EquiDTB), which also provides access to the EquiDTB25/26 models.
+
 ## Documentation
 
 | Section | Contents |
