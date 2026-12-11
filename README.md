@@ -1,7 +1,7 @@
 <p align="center">
   <img width="600" alt="QALPA" src="img/qalpa-logo.png">
 </p>
-
+ 
 <p align="center">
   <b>Quantum-Aware Learning for Property-Space Augmentation</b>
 </p>
