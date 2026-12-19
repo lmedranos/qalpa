@@ -3,7 +3,7 @@
 </p>
  
 <p align="center">
-  <b>Quantum-Aware Learning for Property-Space Augmentation</b>
+  <b>Quantum-Aware Learning for Property-Space Augmentation (QALPA v2.0)</b>
 </p>
 
 <p align="center">
@@ -124,6 +124,13 @@ Further information on using the EquiDTB framework is available in the [EquiDTB 
 | [User guide](https://qalpa.readthedocs.io/en/latest/user-guide/how-it-works.html) | The active-learning loop, KDE planning, SLURM, outputs, restarts, MLflow |
 | [Configuration](https://qalpa.readthedocs.io/en/latest/configuration/index.html) | How settings are combined, every key with its default, and recipes |
 | [Navigator](https://qalpa.readthedocs.io/en/latest/navigator/index.html) | Browser app to design trajectories, edit the config and run jobs |
+
+## Versions
+
+| Version | Branch | Status | Notes |
+|---------|--------|--------|-------|
+| v2.0    | `main` | ✅ Active | Current supported version |
+| v1.0    | `release/1.0` | ⚠️ Legacy | No longer maintained, kept for reference |
 
 ## Citation
 
