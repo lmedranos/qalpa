@@ -1,4 +1,5 @@
 # QALPA - Quantum-Aware Learning for Property-Space Augmentation
+> ⚠️ **This is the legacy v1.0 release.** It is no longer actively developed.
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
