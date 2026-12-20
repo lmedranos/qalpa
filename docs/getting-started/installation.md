@@ -36,23 +36,8 @@ export DFTB_PREFIX="$PWD/src/configs/SKfiles/3ob-3-1/"
 |---|---|---|
 | {repo}`environment_f.yml` | `conda_envs/env-qalpa-forward` | Forward job: split, train, plan, generate, dedup (GPU) |
 | {repo}`environment_b.yml` | `conda_envs/env-qalpa-backward` | Backward job: screening, relaxation, QM, HDF5 (CPU) |
-| {repo}`environment-al.yml` | `conda_envs/env-activeloop` | Both jobs on one machine (development) |
 
-All three use Python 3.10 and include `mlflow` for the optional [training dashboards](../user-guide/mlflow.md).
-
-## Combined environment (development)
-
-:::{dropdown} Single machine, one environment
-```bash
-mamba env create -f environment-al.yml -p conda_envs/env-activeloop/
-```
-
-Apply the same ASE patch inside `conda_envs/env-activeloop/`, then change the `conda activate` line of both job scripts to:
-
-```bash
-conda activate $REPO_ROOT/conda_envs/env-activeloop
-```
-:::
+Both use Python 3.10 and include `mlflow` for the optional [training dashboards](../user-guide/mlflow.md).
 
 ## Next steps
 

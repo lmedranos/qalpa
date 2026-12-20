@@ -15,7 +15,7 @@ qalpa/
 ├── docs/                   # this documentation (Sphinx, Read the Docs)
 ├── Data/                   # experiment data, written at run time
 ├── global_config.yaml      # shared configuration
-└── environment_f.yml, environment_b.yml, environment-al.yml
+└── environment_f.yml, environment_b.yml
 ```
 
 ## Entry points

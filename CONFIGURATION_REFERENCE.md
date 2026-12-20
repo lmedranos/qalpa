@@ -256,7 +256,7 @@ With three or more datasets and *m* intermediate ones, the sampling shares are: 
 |---|---|---|---|
 | `geometry.optimizer` | `EquiDTB` | `EquiDTB` (machine-learned), `DFTB+` or `FHI-aims`. With any other value, relaxation is skipped | **Mandatory** |
 | `geometry.calculate_forces` | `True` | Also compute forces for the relaxed and unrelaxed geometries | Optional |
-| `geometry.model` | `${code_paths.configs}/MACE_model_swa.model` | EquiDTB model file | **Mandatory** with EquiDTB |
+| `geometry.model` | `${code_paths.configs}/EquiDTB26.model` | EquiDTB model file | **Mandatory** with EquiDTB |
 
 ### 5.6 Trajectory and screening
 
@@ -275,7 +275,7 @@ With three or more datasets and *m* intermediate ones, the sampling shares are: 
 | Parameter | Default | Explanation | Edit |
 |---|---|---|---|
 | `properties.calculator` | `EquiDTB` | `EquiDTB`, `DFTB+` or `FHI-aims`. FHI-aims runs `system.fih_aims_exc` with `src/configs/nctr1.in`; DFTB+ needs the patched ASE calculator and `DFTB_PREFIX`, which the backward job sets | **Mandatory** |
-| `properties.model` | `${code_paths.configs}/MACE_model_swa.model` | EquiDTB model file | **Mandatory** with EquiDTB |
+| `properties.model` | `${code_paths.configs}/EquiDTB26.model` | EquiDTB model file | **Mandatory** with EquiDTB |
 
 ### 5.8 HDF5 output
 

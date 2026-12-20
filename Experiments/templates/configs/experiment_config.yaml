@@ -121,7 +121,7 @@ mlflow:
 geometry:
   optimizer: EquiDTB                      # Options: FHI-aims, DFTB+, EquiDTB
   calculate_forces: True
-  model: ${code_paths.configs}/MACE_model_swa.model                           # Model to use for geometry optimization (if applicable)
+  model: ${code_paths.configs}/EquiDTB26.model                           # Model to use for geometry optimization (if applicable)
 
 # ============================================================================
 # QUERY CONFIGURATION (EXPERIMENT-SPECIFIC)
@@ -152,7 +152,7 @@ query:
 
 properties:
   calculator: EquiDTB                     # Options: FHI-aims, EquiDTB, DFTB+
-  model: ${code_paths.configs}/MACE_model_swa.model
+  model: ${code_paths.configs}/EquiDTB26.model
 
 # ============================================================================
 # HDF5 CONFIGURATION
